@@ -2,15 +2,47 @@
   "name": "rng-cult",
   "main": "cloudflare/worker.js",
   "compatibility_date": "2026-12-01",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
   "workers_dev": true,
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
-    "run_worker_first": ["/api/*", "/health", "/ws"]
+    "run_worker_first": [
+      "/api/*",
+      "/health",
+      "/ws"
+    ]
   },
   "durable_objects": {
-    "bindings": [{"name": "GAME", "class_name": "GameHub"}]
+    "bindings": [
+      {
+        "name": "GAME",
+        "class_name": "GameHub"
+      }
+    ]
   },
-  "migrations": [{"tag": "v1", "new_sqlite_classes": ["GameHub"]}]
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "GameHub"
+      ]
+    }
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "rng-cult-stats",
+      "database_id": "1aa87000-e52d-4d03-8ce9-d9410d256683",
+      "migrations_dir": "migrations"
+    },
+    {
+      "binding": "rng_cult_stats",
+      "database_name": "rng-cult-stats",
+      "database_id": "1aa87000-e52d-4d03-8ce9-d9410d256683",
+      "remote": true
+    }
+  ]
 }

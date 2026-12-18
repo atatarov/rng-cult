@@ -1,6 +1,6 @@
 {
   "name": "rng-cult",
-  "version": "0.5.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -11,7 +11,10 @@
     "test": "node --test",
     "build:cloud": "vite build --mode cloudflare",
     "cloud:dev": "wrangler dev --local",
-    "deploy": "npm run build:cloud && wrangler deploy"
+    "deploy": "node scripts/check-d1.mjs && npm run build:cloud && wrangler deploy",
+    "d1:configure": "node scripts/configure-d1.mjs",
+    "d1:migrate": "wrangler d1 migrations apply rng-cult-stats --remote",
+    "d1:local": "wrangler d1 migrations apply rng-cult-stats --local"
   },
   "dependencies": {
     "@discord/embedded-app-sdk": "^2.5.0",

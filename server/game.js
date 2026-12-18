@@ -1,12 +1,13 @@
+import {avatarUrl} from './social.js';
 import {drawPair,matchChance,MAX_ATTEMPTS} from './karma.js';
 import {DEFAULT_CHANNELS} from '../src/channels.js';
 import { randomInt, randomUUID, randomBytes } from 'node:crypto';
 const code = () => randomBytes(4).toString('hex').toUpperCase().slice(0,6);
-export function createGame(io, {spinMs=6000, pauseMs=1500, settleMs=2200, pick=randomInt, roll=()=>randomInt(2**32)/2**32, rooms=new Map(), externalClock=false, maxRooms=100}={}) {
+export function createGame(io, {spinMs=6000, pauseMs=1500, settleMs=2200, pick=randomInt, roll=()=>randomInt(2**32)/2**32, rooms=new Map(), externalClock=false, maxRooms=100, onRitual=()=>{}}={}) {
   const fail = msg => { throw new Error(msg); };
   const cleanName = name => String(name || '').trim().slice(0,24);
   const view = r => ({
-    code:r.code, activity:!!r.activityInstance, host:r.host, owner:r.owner, turn:r.turn, queue:[...r.queue], ritualHost:r.ritualHost, players:[...r.players.values()].map(({id,name,online})=>({id,name,online})),
+    code:r.code, activity:!!r.activityInstance, host:r.host, owner:r.owner, turn:r.turn, queue:[...r.queue], ritualHost:r.ritualHost, players:[...r.players.values()].map(({id,name,online,discordId,avatar})=>({id,name,online,avatar:avatarUrl(discordId,avatar)})),
     channels:r.channels, draftChannels:r.draftChannels, phase:r.phase, round:r.round, endsAt:r.endsAt, pair:r.pair, spinFrom:r.spinFrom, spinStartedAt:r.spinStartedAt, settleStartedAt:r.settleStartedAt, spinMs, settleMs, pauseMs, serverNow:Date.now(),
     actions:r.actions, logs:r.logs, ritualId:r.ritualId, outcome:r.outcome,
     startedAt:r.startedAt, winner:r.winner, karma:{maxAttempts:MAX_ATTEMPTS,chance:matchChance(Math.max(2,r.phase==='idle'?r.draftChannels.length:r.channels.length),Math.max(1,r.round+(r.phase==='pause'?1:0)))}, participantIds:[...(r.participantIds||[])]
@@ -28,9 +29,9 @@ export function createGame(io, {spinMs=6000, pauseMs=1500, settleMs=2200, pick=r
     if(r.phase!=='settling')return;
     log(r,'Вращение '+r.round+': '+r.pair.join(' / '));
     if(r.pair[0]===r.pair[1]) {
-      r.phase='finished';r.winner=r.pair[0];r.endsAt=null;
+      r.phase='finished';r.winner=r.pair[0];r.endsAt=null;r.completedAt=Date.now();
       log(r,'Оракул выбрал канал №'+r.winner+'!');
-      send(r);
+      onRitual(r);send(r);
     } else {
       r.phase='pause';r.endsAt=Date.now()+pauseMs; send(r);
       timer(r,pauseMs,()=>beginSpin(r));
@@ -95,7 +96,7 @@ export function createGame(io, {spinMs=6000, pauseMs=1500, settleMs=2200, pick=r
         if(!r)r=makeRoom(p,instanceId);
         else{if(r.players.size>=30)fail('Комната заполнена.');r.players.set(p.id,p);log(r,p.name+' присоединился.');}
       }
-      p.name=cleanName(profile.name)||p.name;
+      p.name=cleanName(profile.name)||p.name;p.avatar=profile.avatar||null;
       return join(socket,r,p);
     });
     route('join',({name,code:c,token})=>{
@@ -146,7 +147,7 @@ export function createGame(io, {spinMs=6000, pauseMs=1500, settleMs=2200, pick=r
       const [r,p]=player(socket);host(r,p);
       if(!['idle','finished'].includes(r.phase))fail('Ритуал уже идёт.');
       if(r.draftChannels.length<2)fail('Укажите не менее двух разных каналов.');
-      r.channels=[...r.draftChannels];r.participantIds=new Set([...r.players.values()].filter(p=>p.online).map(p=>p.id));r.round=0;r.pair=null;r.spinFrom=null;r.spinStartedAt=null;r.settleStartedAt=null;r.actions=[];r.winner=null;r.outcome=null;r.ritualHost=p.id;r.ritualId=randomUUID();r.startedAt=Date.now();
+      r.channels=[...r.draftChannels];r.participantIds=new Set([...r.players.values()].filter(p=>p.online).map(p=>p.id));r.round=0;r.pair=null;r.spinFrom=null;r.spinStartedAt=null;r.settleStartedAt=null;r.actions=[];r.winner=null;r.outcome=null;r.ritualHost=p.id;r.ritualId=randomUUID();r.startedAt=Date.now();r.completedAt=null;
       log(r,p.name+' начал ритуал.');beginSpin(r);return {};
     });
     route('effect',({channel,type})=>{
@@ -164,7 +165,7 @@ export function createGame(io, {spinMs=6000, pauseMs=1500, settleMs=2200, pick=r
     route('outcome',({value})=>{
       const [r,p]=player(socket);host(r,p);
       if(r.phase!=='finished'||r.outcome||!['success','failure'].includes(value))fail('Результат недоступен.');
-      r.outcome=value;log(r,value==='success'?'Заточка удалась!':'Заточка не удалась.');send(r);return {};
+      r.outcome=value;log(r,value==='success'?'Заточка удалась!':'Заточка не удалась.');onRitual(r);send(r);return {};
     });
     route('cancel',()=>{
       const [r,p]=player(socket);

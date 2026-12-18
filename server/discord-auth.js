@@ -30,6 +30,7 @@ export function createDiscordAuth({clientId='',clientSecret='',botToken='',fetch
     if(!snowflake.test(user.id||'')||typeof user.username!=='string')throw authError('Discord вернул неверный профиль.',502);
 
     const profile={id:user.id,name:String(user.global_name||user.username).trim().slice(0,24)||'Игрок'};
+    if(/^(?:a_)?[a-f0-9]{32}$/.test(user.avatar||''))profile.avatar=user.avatar;
     const session={instanceId,profile,expiresAt:now()+Math.min(ttl,Math.max(1000,(Number(token.expires_in)||7200)*1000))};
     const payload=Buffer.from(JSON.stringify({...session,nonce:randomBytes(16).toString('hex')})).toString('base64url');
     const sessionToken=signSessions?payload+'.'+signature(payload):randomBytes(32).toString('base64url');

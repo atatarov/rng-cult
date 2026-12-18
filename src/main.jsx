@@ -7,7 +7,9 @@ import {parseChannels} from './channels.js';
 import {motionAngle,isRevealed} from './wheel-motion.js';
 import {wheelGradient} from './wheel-colors.js';
 import {connectDiscord,isDiscordActivity} from './discord.js';
+import {Avatar,SocialPanel} from './SocialPanel.jsx';
 const activityMode=isDiscordActivity();
+const cloudSocial=activityMode&&import.meta.env.VITE_CLOUDFLARE==='1';
 const socket=import.meta.env.VITE_CLOUDFLARE==='1'?createCloudSocket():io({autoConnect:false,...(activityMode?{transports:['websocket']}:{} )});
 const saved=(key,fallback)=>{try{return JSON.parse(localStorage.getItem(key))??fallback}catch{return fallback}};
 const readSession=()=>{try{return JSON.parse(sessionStorage.getItem('rng-session'))}catch{return null}};
@@ -83,7 +85,7 @@ function QueuePanel({state,me,connected,active,onJoin,onLeave,onNext}){
   return <section className="panel queue-panel">
     <div className="queue-current">
       <div className="section-label">ХОД {state.turn}</div>
-      <div className="queue-person"><div className="avatar host-icon">{current?.name?.slice(0,1).toUpperCase()||'?'}</div><div><strong>{current?.name}{isCurrent?' (ты)':''}</strong><small>{current?.online?'Сейчас точится':'Не в сети'}</small></div></div>
+      <div className="queue-person"><Avatar player={current} host/><div><strong>{current?.name}{isCurrent?' (ты)':''}</strong><small>{current?.online?'Сейчас точится':'Не в сети'}</small></div></div>
     </div>
     <div className="queue-waiting">
       <div className="queue-heading"><h2>Очередь на заточку</h2><span className="count">{queued.length}</span></div>
@@ -102,6 +104,25 @@ function App(){
  const [name,setName]=useState(initialName),[code,setCode]=useState(new URLSearchParams(location.search).get('room')||''),[state,setState]=useState(null),[me,setMe]=useState(null),[error,setError]=useState(''),[connected,setConnected]=useState(false),[busy,setBusy]=useState(false),[selected,setSelected]=useState(null),[now,setNow]=useState(Date.now()),[showStats,setShowStats]=useState(false),[stats,setStats]=useState(()=>saved('rng-stats',initialStats)),[copied,setCopied]=useState(false);
  const session=useRef(activityMode?null:readSession()),clockOffset=useRef(0),discordSession=useRef(null),statsKey=useRef('rng-stats');
  const resetRitualId=useRef(null);
+ const [socialData,setSocialData]=useState(null),[socialBusy,setSocialBusy]=useState(false),[socialError,setSocialError]=useState(''),[inspected,setInspected]=useState(undefined);
+ const socialBusyRef=useRef(false);
+ function socialCommand(event,payload={}){
+   if(!socket.connected||socialBusyRef.current)return;
+   socialBusyRef.current=true;setSocialBusy(true);setSocialError('');
+   socket.timeout(15000).emit(event,payload,(err,res)=>{
+     socialBusyRef.current=false;setSocialBusy(false);
+     if(err||!res?.ok){setSocialError(res?.error||'Статистика недоступна. Повторите позже.');return;}
+     if(event==='social:inspect'){setInspected(res.profile);return;}
+     setSocialData(res);
+     if(event==='social:delete'||event==='social:reset'){try{localStorage.removeItem(statsKey.current)}catch{};setStats({...initialStats,history:[]});}
+   });
+ }
+ function inspectPlayer(playerId){if(!cloudSocial)return;setInspected(undefined);setShowStats(true);socialCommand('social:inspect',{playerId});}
+ useEffect(()=>{
+   if(!cloudSocial||!showStats||!connected||!me)return;
+   const timer=setTimeout(()=>{if(!socialBusyRef.current)socialCommand('social:get');},900);
+   return()=>clearTimeout(timer);
+ },[showStats,connected,me,state?.phase,state?.outcome,state?.ritualId]);
  function legalLink(event,path){
    const discord=discordSession.current;
    if(!activityMode||!discord?.publicOrigin||!discord.sdk)return;
@@ -151,7 +172,7 @@ function App(){
    return()=>{cancelled=true;clearInterval(t);socket.off('connect',onConnect);socket.off('disconnect',onDisconnect);socket.off('connect_error',onConnectError);socket.off('state',onState);socket.off('replaced',onReplaced);socket.disconnect();try{discordSession.current?.sdk.close(1000,'Closed')}catch{};discordSession.current=null;};
  },[]);
  useEffect(()=>{
-   if(!state||!me||state.phase!=='finished'||!state.ritualId||state.ritualId===resetRitualId.current||!state.participantIds?.includes(me))return;
+   if(cloudSocial||!state||!me||state.phase!=='finished'||!state.ritualId||state.ritualId===resetRitualId.current||!state.participantIds?.includes(me))return;
    setStats(prev=>{
      const prior=prev.history.find(r=>r.id===state.ritualId);
      if(prior&&prior.outcome===state.outcome)return prev;
@@ -193,7 +214,8 @@ function App(){
  return <div className="app">
    <header className="top"><div className="brand"><div className="brandmark">✧</div><div><div className="wordmark">RNG <span>CULT</span></div><div className="tagline">ОРДЕН СЛУЧАЙНОСТИ</div></div></div><div className="top-right">{activityMode&&<span className="discord-mark">DISCORD</span>}<span className={'connection '+(connected?'online':'')}>{connected?'Сервер на связи':'Нет связи'}</span><button className="ghost" onClick={()=>setShowStats(!showStats)}>{showStats?'Закрыть':'Моя статистика'}</button>{state&&me&&!activityMode&&<button className="ghost leave" onClick={exit} disabled={!connected}>Выйти</button>}</div></header>
    {error&&<div className="error" role="alert">{error}{activityMode&&discordStatus==='error'&&<button className="secondary" onClick={()=>location.reload()}>Переподключиться</button>}<button onClick={()=>setError('')} aria-label="Закрыть">×</button></div>}
-   {showStats&&<section className="panel stats"><div className="section-label">ЛИЧНАЯ ЛЕТОПИСЬ</div><h2>Твоя статистика</h2><button className="ghost" onClick={resetStats}>Сбросить локальную статистику</button><div className="stats-grid">{[['Ритуалов',stats.rituals],['Благословений',stats.bless],['Проклятий',stats.curse],['Успешных заточек',stats.success],['Неудачных заточек',stats.failure]].map(([l,v])=><div key={l}><strong>{v}</strong><span>{l}</span></div>)}</div><p className="muted">Хранится только в этом браузере. Результаты заточек указывает сам игрок.</p>{stats.history.slice(0,5).map(r=><div className="history" key={r.id}>Канал №{r.channel} · {r.round} вр. <span>{r.outcome==='success'?'Успех':r.outcome==='failure'?'Неудача':'Без результата'}</span></div>)}</section>}
+   {showStats&&cloudSocial&&<SocialPanel data={socialData} busy={socialBusy} error={socialError} onCommand={socialCommand} inspected={inspected} onCloseInspect={()=>setInspected(undefined)}/>}
+   {showStats&&!cloudSocial&&<section className="panel stats"><div className="section-label">ЛИЧНАЯ ЛЕТОПИСЬ</div><h2>Твоя статистика</h2><button className="ghost" onClick={resetStats}>Сбросить локальную статистику</button><div className="stats-grid">{[['Ритуалов',stats.rituals],['Благословений',stats.bless],['Проклятий',stats.curse],['Успешных заточек',stats.success],['Неудачных заточек',stats.failure]].map(([l,v])=><div key={l}><strong>{v}</strong><span>{l}</span></div>)}</div><p className="muted">Хранится только в этом браузере. Результаты заточек указывает сам игрок.</p>{stats.history.slice(0,5).map(r=><div className="history" key={r.id}>Канал №{r.channel} · {r.round} вр. <span>{r.outcome==='success'?'Успех':r.outcome==='failure'?'Неудача':'Без результата'}</span></div>)}</section>}
    {activityMode&&(!state||!me)?<main className="lobby discord-lobby"><div className="lobby-art"><div className="sigil"><span>✦</span><b>✧</b></div></div><div className="section-label">DISCORD ACTIVITY</div><h1>{discordStatus==='error'?'Ритуал недоступен':'Входим в ритуал'}</h1><p>{discordStatus==='error'?'Проверьте настройки приложения и запустите Activity снова.':'Подтверждаем аккаунт Discord и подключаемся к общей комнате.'}</p>{discordStatus==='error'?<button className="primary" onClick={()=>location.reload()}>Повторить подключение</button>:<div className="discord-loader" role="status" aria-label="Подключение"/>}</main>:!state||!me?<main className="lobby"><div className="lobby-art"><div className="sigil"><span>✦</span><i/><b>✧</b></div></div><div className="section-label">МУЛЬТИПЛЕЕРНЫЙ РИТУАЛ</div><h1>Да будет<br/>милостив рандом.</h1><p>Два колеса. Один счастливый канал. И друзья, которые могут всё испортить.</p><div className="panel lobby-form"><label>Твоё имя<input maxLength={24} value={name} onChange={e=>setName(e.target.value)} placeholder="Имя игрока"/></label><button className="primary" disabled={!connected||busy} onClick={()=>enter('create')}>Создать ритуал <span>→</span></button><div className="or">или присоединиться</div><div className="join-line"><input aria-label="Код комнаты" placeholder="КОД КОМНАТЫ" value={code} maxLength={6} onChange={e=>setCode(e.target.value.toUpperCase())}/><button className="secondary" disabled={!connected||busy||code.length!==6} onClick={()=>enter('join')}>Войти</button></div></div><p className="footnote">Шуточный ритуал. Не влияет на реальную вероятность заточки.</p></main>:
    <main className="room">
     <div className="room-head"><div><div className="section-label">{activityMode?"DISCORD ACTIVITY":"КОМНАТА "+state.code}</div><h1>Ритуал заточки</h1><p>В центре ритуала: <strong>{hostName}</strong></p></div><button className="secondary" onClick={share}>{copied?'Ссылка скопирована':'Пригласить друзей ↗'}</button></div>
@@ -213,9 +235,9 @@ function App(){
         {!isHost&&<><p className="target">Выбран канал {pick==null?'—':'№'+pick}</p><div className="actions"><button className="bless-button" disabled={!effectAllowed('bless')} onClick={()=>call('effect',{type:'bless',channel:pick})}><span>✦ Благословить</span><small>{remaining('bless')} / 3</small></button><button className="curse-button" disabled={!effectAllowed('curse')} onClick={()=>call('effect',{type:'curse',channel:pick})}><span>✷ Проклясть</span><small>{remaining('curse')} / 3</small></button></div><p className="muted small">По 3 заряда на весь ритуал. Один эффект каждого вида на канал.</p></>}
         {isHost&&<p className="muted">Здесь появятся эффекты других участников. Сам игрок не голосует.</p>}
       </section>
-    </div><aside className="side"><section className="panel participants"><div className="panel-heading"><h2>Круг ритуала</h2><span className="count">{state.players.filter(p=>p.online).length}</span></div>{state.players.map(p=><div className="participant" key={p.id}><div className={'avatar '+(p.id===state.host?'host-icon':'')}>{p.name.slice(0,1).toUpperCase()}</div><div><strong>{p.name}{p.id===me?' (ты)':''}</strong><small>{p.id===state.owner?'Создатель · ':''}{p.id===state.host?'Участник заточки':state.queue.includes(p.id)?'В очереди №'+(state.queue.indexOf(p.id)+1):'Наблюдатель'}</small></div><span className={'dot '+(p.online?'online':'')}/></div>)}<button className="ghost full" onClick={share}>{activityMode?'Пригласить в Activity':copied?'Скопировано':'Скопировать приглашение'}</button></section>
+    </div><aside className="side"><section className="panel participants"><div className="panel-heading"><h2>Круг ритуала</h2><span className="count">{state.players.filter(p=>p.online).length}</span></div>{state.players.map(p=><div className="participant" key={p.id}><Avatar player={p} host={p.id===state.host}/><div>{cloudSocial?<button className="profile-name" onClick={()=>inspectPlayer(p.id)}>{p.name}{p.id===me?' (ты)':''}</button>:<strong>{p.name}{p.id===me?' (ты)':''}</strong>}<small>{p.id===state.owner?'Создатель · ':''}{p.id===state.host?'Участник заточки':state.queue.includes(p.id)?'В очереди №'+(state.queue.indexOf(p.id)+1):'Наблюдатель'}</small></div><span className={'dot '+(p.online?'online':'')}/></div>)}<button className="ghost full" onClick={share}>{activityMode?'Пригласить в Activity':copied?'Скопировано':'Скопировать приглашение'}</button></section>
     <section className="panel activity"><div className="panel-heading"><h2>Летопись</h2><span className="muted">LIVE</span></div>{state.logs.length?state.logs.map(l=><div key={l.id} className="log"><span>✧</span>{l.text}</div>):<p className="muted">Событий пока нет.</p>}</section></aside>
-    </div><footer>RNG Cult · v0.5 · Для развлечения, не предсказание реального RNG</footer>
+    </div><footer>RNG Cult · v1.0 · Для развлечения, не предсказание реального RNG</footer>
    </main>}
  <nav className="legal-links" aria-label="Документы"><a href="/privacy" target="_blank" rel="noopener noreferrer" onClick={e=>legalLink(e,"/privacy")}>Privacy Policy</a><a href="/terms" target="_blank" rel="noopener noreferrer" onClick={e=>legalLink(e,"/terms")}>Terms of Service</a></nav>
  </div>

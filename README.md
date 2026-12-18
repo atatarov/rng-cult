@@ -1,10 +1,14 @@
-# RNG Cult — v0.5
+# RNG Cult — v1.0
 
 Шуточная многопользовательская мини-игра для выбора канала перед заточкой. Работает как самостоятельная веб-игра и как Discord Activity после настройки приложения. Интеграции с Lost Ark нет; результат ритуала не меняет вероятность заточки.
 
+## v1.0 — социальное обновление
+
+См. [RELEASE_V1.md](RELEASE_V1.md) — обязательная настройка D1, миграция, профили, достижения, рейтинг и инструкция обновления действующего Worker.
+
 ## Cloudflare (бесплатный план)
 
-Версия v0.5 поддерживает Cloudflare Workers + Durable Objects. См. [CLOUDFLARE_DEPLOY.md](CLOUDFLARE_DEPLOY.md). Обычный режим Node.js сохранён.
+Версия v1.0 поддерживает Cloudflare Workers + Durable Objects. См. [CLOUDFLARE_DEPLOY.md](CLOUDFLARE_DEPLOY.md). Обычный режим Node.js сохранён.
 
 ## Быстрый запуск
 

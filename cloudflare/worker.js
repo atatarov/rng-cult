@@ -1,16 +1,18 @@
 import {DurableObject} from 'cloudflare:workers';
 import {createGame} from '../server/game.js';
 import {createDiscordAuth} from '../server/discord-auth.js';
+import {createSocial,ritualRows} from '../server/social.js';
 import {GameTransport} from './transport.js';
 
 const json=(value,status=200)=>Response.json(value,{status,headers:{'Cache-Control':'no-store'}});
 const authFor=env=>createDiscordAuth({clientId:env.DISCORD_CLIENT_ID,clientSecret:env.DISCORD_CLIENT_SECRET,botToken:env.DISCORD_BOT_TOKEN,signSessions:true});
 const allowed=new Set(['create','join','joinActivity','joinQueue','leaveQueue','nextTurn','configureChannels','start','effect','outcome','cancel','leave']);
+const socialEvents=new Set(['social:get','social:inspect','social:visibility','social:reset','social:delete','social:enable']);
 const MAX_SOCKETS=120;
 export default {
   async fetch(request,env){
     const path=new URL(request.url).pathname;
-    if(path==='/health')return json({ok:true,discord:authFor(env).config().enabled,transport:'websocket'});
+    if(path==='/health')return json({ok:true,discord:authFor(env).config().enabled,transport:'websocket',social:!!env.DB});
     if(path==='/api/discord/config')return json({...authFor(env).config(),publicOrigin:new URL(request.url).origin});
     if(path==='/ws'||path==='/api/discord/login')return env.GAME.getByName('rng-cult-v1').fetch(request);
     if(path.startsWith('/api/'))return json({error:'Неизвестный API.'},404);
@@ -20,10 +22,14 @@ export default {
 export class GameHub extends DurableObject {
   constructor(ctx,env){
     super(ctx,env);this.ctx=ctx;this.auth=authFor(env);
-    this.transport=new GameTransport();
+    this.transport=new GameTransport();this.social=env.DB?createSocial(env.DB):null;this.pending=new Map();this.retryAt=0;this.flushing=null;
     ctx.blockConcurrencyWhile(async()=>{
-      const snapshot=await ctx.storage.get('rooms');
-      this.game=createGame(this.transport,{rooms:snapshot||new Map(),externalClock:true,maxRooms:20});
+      const values=await ctx.storage.get(['rooms','socialOutbox','socialRetryAt']);
+      const snapshot=values.get('rooms');
+      this.pending=values.get('socialOutbox')||new Map();this.retryAt=values.get('socialRetryAt')||0;
+      this.game=createGame(this.transport,{rooms:snapshot||new Map(),externalClock:true,maxRooms:20,onRitual:room=>{
+        if(this.social)for(const row of ritualRows(room))this.pending.set(row.user_id+':'+row.ritual_id,row);
+      }});
       // Reconstruct connection metadata and room subscriptions after hibernation.
       for(const ws of ctx.getWebSockets()){
         const data=ws.deserializeAttachment();
@@ -43,14 +49,61 @@ export class GameHub extends DurableObject {
       }
     });
   }
+  async flushSocial(){
+    if(!this.social||!this.pending.size||Date.now()<this.retryAt)return;
+    if(this.flushing)return this.flushing;
+    this.flushing=(async()=>{
+      const batch=[...this.pending.entries()].slice(0,40);
+      try{
+        await this.social.record(batch.map(([,row])=>row));
+        for(const [key,row] of batch){if(this.pending.get(key)===row)this.pending.delete(key);}
+        this.retryAt=this.pending.size?Date.now()+1000:0;
+      }catch{this.retryAt=Date.now()+30000;}
+      await this.ctx.storage.put({socialOutbox:this.pending,socialRetryAt:this.retryAt});
+    })().finally(()=>{this.flushing=null;});
+    return this.flushing;
+  }
+  async socialCommand(s,m){
+    const profile=s.data.discord?.profile;
+    if(!profile||!this.social)return {ok:false,error:'Облачная статистика доступна после входа через Discord и настройки D1.'};
+    const now=Date.now();
+    if(now-(s.data.lastSocial||0)<700)return {ok:false,error:'Подождите немного.'};
+    s.data.lastSocial=now;
+    const id=profile.id;
+    try{
+      if(m.event==='social:inspect'){
+        const room=this.game.rooms.get(s.data.room),target=room?.players.get(m.payload?.playerId);
+        if(!target?.discordId)return {ok:false,error:'Профиль недоступен.'};
+        const result=await this.social.profile(target.discordId,{publicOnly:target.discordId!==id,history:false});
+        return {ok:true,profile:result};
+      }
+      if(m.event==='social:visibility'){
+        if(typeof m.payload?.visible!=='boolean')return {ok:false,error:'Неверная настройка.'};
+        await this.social.visibility(id,m.payload.visible);
+      }else if(m.event==='social:reset'||m.event==='social:delete'){
+        // Remove queued events for this user; the DB's stats_since guard prevents delayed replays.
+        if(this.flushing)await this.flushing;
+        for(const [key,row] of this.pending)if(row.user_id===id)this.pending.delete(key);
+        if(m.event==='social:reset')await this.social.reset(id);
+        else {await this.social.remove(id);s.data.statsDisabled=true;}
+        await this.ctx.storage.put('socialOutbox',this.pending);
+      }else if(m.event==='social:enable'){
+        await this.social.upsert(profile);s.data.statsDisabled=false;
+      }
+      const result=await this.social.profile(id),board=await this.social.board();
+      return {ok:true,profile:result,board,pending:this.pending.size>0};
+    }catch(e){return {ok:false,error:'Статистика временно недоступна. Проверьте D1 или повторите позже.'};}
+  }
   async save(){
     const snapshot=new Map([...this.game.rooms].map(([key,{timer,expiry,...room}])=>[key,room]));
+    await this.ctx.storage.put({rooms:snapshot,socialOutbox:this.pending,socialRetryAt:this.retryAt});
+    await this.flushSocial();
     const deadlines=[];
-    for(const room of snapshot.values()){if(room.endsAt)deadlines.push(room.endsAt);if(room.expiryAt)deadlines.push(room.expiryAt);}
+    for(const room of this.game.rooms.values()){if(room.endsAt)deadlines.push(room.endsAt);if(room.expiryAt)deadlines.push(room.expiryAt);}
     for(const ws of this.ctx.getWebSockets()){
       const data=ws.deserializeAttachment();if(data&&!data.ready&&data.deadline)deadlines.push(data.deadline);
     }
-    await this.ctx.storage.put('rooms',snapshot);
+    if(this.pending.size&&this.social)deadlines.push(Math.max(Date.now()+1,this.retryAt||Date.now()+1000));
     if(deadlines.length)await this.ctx.storage.setAlarm(Math.max(Date.now()+1,Math.min(...deadlines)));
     else await this.ctx.storage.deleteAlarm();
   }
@@ -88,6 +141,7 @@ export class GameHub extends DurableObject {
         const discord=m.token==null?null:await this.auth.authenticate(m.token);
         if(!this.ctx.getWebSockets().includes(ws)||ws.readyState!==1)return;
         const data={id:saved.id,ready:true,discord,room:null,player:null,rateAt:Date.now(),rateCount:0};
+        if(discord&&this.social)try{await this.social.upsert(discord.profile);}catch{}
         ws.serializeAttachment(data);this.transport.attach(ws,data);
         ws.send(JSON.stringify({event:'connect'}));await this.save();
       }catch(e){try{ws.send(JSON.stringify({event:'connect_error',data:e.status?e.message:'Ошибка входа.'}));ws.close(1008,'Authentication failed');}catch{}}
@@ -96,7 +150,13 @@ export class GameHub extends DurableObject {
     const s=this.transport.sockets.sockets.get(saved.id);if(!s)return;
     const now=Date.now();if(now-s.data.rateAt>=10000){s.data.rateAt=now;s.data.rateCount=0;}
     if(++s.data.rateCount>60){ws.close(1008,'Rate limit');return;}
-    if(!allowed.has(m.event)||typeof m.id!=='string'||m.id.length>60)return;
+    if((!allowed.has(m.event)&&!socialEvents.has(m.event))||typeof m.id!=='string'||m.id.length>60)return;
+    if(socialEvents.has(m.event)){
+      const result=await this.socialCommand(s,m);
+      try{ws.serializeAttachment({...s.data,joined:s.joined});ws.send(JSON.stringify({ack:m.id,data:result}));}catch{}
+      return;
+    }
+    if(m.event==='start'&&this.pending.size>1500){ws.send(JSON.stringify({ack:m.id,data:{ok:false,error:'Очередь статистики заполнена. Повторите позже.'}}));return;}
     this.game.advance(now);
     s.dispatch(m.event,m.payload,result=>{try{ws.send(JSON.stringify({ack:m.id,data:result}));}catch{}});
     // A replacement may change another socket's subscription.
