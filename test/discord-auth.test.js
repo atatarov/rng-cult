@@ -7,8 +7,8 @@ import {io as client} from 'socket.io-client';
 import {createDiscordAuth,attachDiscord} from '../server/discord-auth.js';
 import {createGame} from '../server/game.js';
 const appId='100000000000000001', aId='100000000000000002', bId='100000000000000003', cId='100000000000000004';
-function mockAuth(){
-  return createDiscordAuth({clientId:appId,clientSecret:'test-secret',botToken:'test-bot',delay:async()=>{},fetchImpl:async(url,options)=>{
+function mockAuth(options={}){
+  return createDiscordAuth({clientId:appId,clientSecret:'test-secret',botToken:'test-bot',delay:async()=>{},...options,fetchImpl:async(url,options)=>{
     if(url.endsWith('/oauth2/token')){
       assert.equal(options.method,'POST');
       assert.equal(options.body.get('client_secret'),'test-secret');
@@ -74,4 +74,11 @@ test('Discord players join the same private instance, reconnect by account, and 
   assert.equal(A2.id,A.id);assert.equal(A2.code,A.code);assert.equal(A2.state.players.length,2);
   const forged=await login(aId,'room-2');
   await assert.rejects(connect(forged.sessionToken),/не подтвердил участие/);
+});
+
+test('signed Cloudflare session survives recreation and rejects tampering',async()=>{
+ const a=mockAuth({signSessions:true}),b=mockAuth({signSessions:true});
+ const token=await a.login({code:aId,instanceId:'room-1'});
+ assert.equal((await b.authenticate(token.sessionToken)).profile.id,aId);
+ await assert.rejects(b.authenticate(token.sessionToken+'x'),{status:401});
 });

@@ -12,6 +12,8 @@ attachDiscord(app,io,auth);
 createGame(io);
 const dist=fileURLToPath(new URL('../dist',import.meta.url));
 app.use(express.static(dist));
+app.get('/privacy',(_req,res)=>res.sendFile(dist+'/privacy.html'));
+app.get('/terms',(_req,res)=>res.sendFile(dist+'/terms.html'));
 app.get('/health',(_req,res)=>res.json({ok:true,discord:auth.config().enabled}));
 app.use('/api',(_req,res)=>res.status(404).json({error:'Неизвестный API.'}));
 app.get(/.*/,(_req,res)=>res.sendFile(dist+'/index.html'));

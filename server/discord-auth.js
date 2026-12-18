@@ -1,10 +1,10 @@
-import {randomBytes} from 'node:crypto';
+import {randomBytes,createHmac,timingSafeEqual} from 'node:crypto';
 const API='https://discord.com/api/v10';
 const snowflake=/^\d{17,20}$/;
 const validInstance=value=>typeof value==='string'&&value.length<=200&&/^[A-Za-z0-9_-]+$/.test(value);
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 const authError=(message,status=400)=>Object.assign(new Error(message),{status});
-export function createDiscordAuth({clientId='',clientSecret='',botToken='',fetchImpl=globalThis.fetch,now=Date.now,delay=wait}={}){
+export function createDiscordAuth({clientId='',clientSecret='',botToken='',fetchImpl=globalThis.fetch,now=Date.now,delay=wait,signSessions=false}={}){
   const enabled=Boolean(snowflake.test(clientId)&&clientSecret&&botToken);
   const sessions=new Map();
   const maxSessions=1000, ttl=2*60*60*1000;
@@ -28,15 +28,30 @@ export function createDiscordAuth({clientId='',clientSecret='',botToken='',fetch
     if(!identity.ok)throw authError('Не удалось подтвердить пользователя Discord.',401);
     const user=await identity.json();
     if(!snowflake.test(user.id||'')||typeof user.username!=='string')throw authError('Discord вернул неверный профиль.',502);
-    const sessionToken=randomBytes(32).toString('base64url');
+
     const profile={id:user.id,name:String(user.global_name||user.username).trim().slice(0,24)||'Игрок'};
-    sessions.set(sessionToken,{instanceId,profile,expiresAt:now()+Math.min(ttl,Math.max(1000,(Number(token.expires_in)||7200)*1000))});
+    const session={instanceId,profile,expiresAt:now()+Math.min(ttl,Math.max(1000,(Number(token.expires_in)||7200)*1000))};
+    const payload=Buffer.from(JSON.stringify({...session,nonce:randomBytes(16).toString('hex')})).toString('base64url');
+    const sessionToken=signSessions?payload+'.'+signature(payload):randomBytes(32).toString('base64url');
+    if(!signSessions)sessions.set(sessionToken,session);
     // The short-lived OAuth access token is required by the Discord SDK only. Do not retain it in localStorage.
     return {access_token:token.access_token,sessionToken,profile};
   }
+  const signature=payload=>createHmac('sha256',clientSecret).update('rng-cult-session-v1:'+payload).digest('base64url');
+  function decodeToken(token){
+    if(!signSessions)return sessions.get(token);
+    try{
+      const [payload,mac,extra]=token.split('.');
+      if(!payload||!mac||extra!==undefined)return;
+      const expected=Buffer.from(signature(payload)),received=Buffer.from(mac);
+      if(received.length!==expected.length||!timingSafeEqual(expected,received))return;
+      return JSON.parse(Buffer.from(payload,'base64url').toString('utf8'));
+    }catch{}
+  }
   async function authenticate(sessionToken){
-    if(!enabled||typeof sessionToken!=='string'||!sessions.has(sessionToken))throw authError('Сессия Discord недоступна. Перезапустите Activity.',401);
-    const session=sessions.get(sessionToken);
+    if(!enabled||typeof sessionToken!=='string'||sessionToken.length>2048)throw authError('Сессия Discord недоступна. Перезапустите Activity.',401);
+    const session=decodeToken(sessionToken);
+    if(!session)throw authError('Сессия Discord недоступна. Перезапустите Activity.',401);
     if(session.expiresAt<=now()){sessions.delete(sessionToken);throw authError('Сессия Discord истекла. Перезапустите Activity.',401);}
     for(let i=0;i<3;i++){
       const res=await request(API+'/applications/'+clientId+'/activity-instances/'+encodeURIComponent(session.instanceId),{headers:{Authorization:'Bot '+botToken}});

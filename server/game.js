@@ -2,8 +2,7 @@ import {drawPair,matchChance,MAX_ATTEMPTS} from './karma.js';
 import {DEFAULT_CHANNELS} from '../src/channels.js';
 import { randomInt, randomUUID, randomBytes } from 'node:crypto';
 const code = () => randomBytes(4).toString('hex').toUpperCase().slice(0,6);
-export function createGame(io, {spinMs=6000, pauseMs=1500, settleMs=2200, pick=randomInt, roll=()=>randomInt(2**32)/2**32}={}) {
-  const rooms = new Map();
+export function createGame(io, {spinMs=6000, pauseMs=1500, settleMs=2200, pick=randomInt, roll=()=>randomInt(2**32)/2**32, rooms=new Map(), externalClock=false, maxRooms=100}={}) {
   const fail = msg => { throw new Error(msg); };
   const cleanName = name => String(name || '').trim().slice(0,24);
   const view = r => ({
@@ -14,7 +13,7 @@ export function createGame(io, {spinMs=6000, pauseMs=1500, settleMs=2200, pick=r
   });
   const send = r => io.to(r.code).emit('state',view(r));
   const log = (r,text) => {r.logs=[{id:randomUUID(),text},...r.logs].slice(0,35);};
-  const timer = (r,ms,fn) => {clearTimeout(r.timer);r.timer=setTimeout(fn,ms);r.timer.unref?.();};
+  const timer = (r,ms,fn) => {if(externalClock)return;clearTimeout(r.timer);r.timer=setTimeout(fn,ms);r.timer.unref?.();};
   function beginSpin(r) {
     r.phase='spinning'; r.round++; r.spinFrom=r.pair; r.spinStartedAt=Date.now();r.settleStartedAt=null;r.endsAt=r.spinStartedAt+spinMs;
     send(r); timer(r,spinMs,()=>finishSpin(r));
@@ -57,18 +56,19 @@ export function createGame(io, {spinMs=6000, pauseMs=1500, settleMs=2200, pick=r
     if(![...r.players.values()].some(p=>p.online)){
       clearTimeout(r.timer); clearTimeout(r.expiry);
       if(['spinning','settling','pause'].includes(r.phase))resetRitual(r);
-      r.expiry=setTimeout(()=>rooms.delete(r.code),30*60*1000);r.expiry.unref?.();
+      r.expiryAt=Date.now()+30*60*1000;
+      if(!externalClock){r.expiry=setTimeout(()=>rooms.delete(r.code),30*60*1000);r.expiry.unref?.();}
     }
     send(r);
   }
   function join(socket,r,p){
-    leave(socket);clearTimeout(r.expiry);
+    leave(socket);clearTimeout(r.expiry);r.expiryAt=null;
     if(p.socket && p.socket!==socket.id) {const old=io.sockets.sockets.get(p.socket);old?.leave(r.code);old?.emit('replaced');}
     p.online=true;p.socket=socket.id;if(['spinning','settling','pause'].includes(r.phase))r.participantIds?.add(p.id);socket.data.room=r.code;socket.data.player=p.id;socket.join(r.code);
     send(r);return {code:r.code,id:p.id,token:p.token,state:view(r)};
   }
   function makeRoom(p,activityInstance=null){
-    if(rooms.size>=100)fail('Слишком много комнат. Попробуйте позже.');
+    if(rooms.size>=maxRooms)fail('Слишком много комнат. Попробуйте позже.');
     let c;do{c=code();}while(rooms.has(c));
     const r={code:c,activityInstance,host:p.id,owner:p.id,turn:1,queue:[],ritualHost:null,players:new Map([[p.id,p]]),channels:[],draftChannels:[...DEFAULT_CHANNELS],phase:'idle',round:0,endsAt:null,pair:null,actions:[],logs:[],ritualId:null,outcome:null,winner:null};
     rooms.set(c,r);return r;
@@ -175,5 +175,16 @@ export function createGame(io, {spinMs=6000, pauseMs=1500, settleMs=2200, pick=r
     route('leave',()=>{leave(socket,true);socket.data.room=null;socket.data.player=null;return {};});
     socket.on('disconnect',()=>leave(socket));
   });
-  return rooms;
+  // Cloudflare alarms re-enter this engine after hibernation. The same
+  // phase transitions drive both the Node and Durable Object transports.
+  function advance(now=Date.now()){
+    for(const r of rooms.values()){
+      if(r.expiryAt&&r.expiryAt<=now){rooms.delete(r.code);continue;}
+      if(!r.endsAt||r.endsAt>now)continue;
+      if(r.phase==='spinning')finishSpin(r);
+      else if(r.phase==='settling')revealPair(r);
+      else if(r.phase==='pause')beginSpin(r);
+    }
+  }
+  return {rooms,advance};
 }

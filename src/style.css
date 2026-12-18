@@ -77,3 +77,5 @@
 .error button.secondary{font-size:11px;padding:6px;border:1px solid currentColor;border-radius:6px;margin-left:auto}
 @media(max-width:520px){.discord-mark{font-size:8px;padding:3px 5px}}
 @media(prefers-reduced-motion:reduce){.discord-loader{animation-duration:3s}}
+
+.legal-links{display:flex;justify-content:center;flex-wrap:wrap;gap:18px;padding:12px 20px 24px;font-size:12px;color:#a698b7}.legal-links a{color:inherit;text-decoration:underline;text-underline-offset:3px}

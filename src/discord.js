@@ -20,6 +20,6 @@ export async function connectDiscord(){
     if(!res.ok)throw new Error(result.error||'Вход через Discord не удался.');
     const auth=await timeout(sdk.commands.authenticate({access_token:result.access_token}),15000,'Discord не закончил аутентификацию.');
     if(!auth||auth.user?.id!==result.profile.id)throw new Error('Discord не подтвердил игровой профиль.');
-    return {sdk,profile:result.profile,sessionToken:result.sessionToken};
+    return {sdk,profile:result.profile,sessionToken:result.sessionToken,publicOrigin:config.publicOrigin};
   }catch(e){try{sdk.close(1000,'Authentication failed');}catch{};throw e;}
 }
